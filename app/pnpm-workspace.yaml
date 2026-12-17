@@ -1,2 +1,7 @@
 allowBuilds:
-  unrs-resolver: set this to true or false
+  unrs-resolver: true
+overrides:
+  postcss: 8.5.31
+  cross-spawn: 7.1.1
+  minimatch: 11.0.13
+  '@eslint/eslintrc>minimatch': 3.1.5

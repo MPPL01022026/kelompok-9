@@ -1,0 +1,8 @@
+.env*
+.local-data/
+node_modules/
+.next/
+.vercel/
+coverage/
+*.tsbuildinfo
+next-env.d.ts

@@ -1,29 +1,62 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import { randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { sampleProducts } from "@/lib/sample-products";
-import type { Product } from "@/lib/products";
+import type { Product, Topping } from "@/lib/products";
 
-export type LocalOrderItem = { id: string; productId: string; productName: string; quantity: number; unitPrice: number; subtotal: number };
+export type LocalOrderItem = { id: string; productId: string; productName: string; quantity: number; unitPrice: number; subtotal: number; toppings: Topping[] };
 export type LocalOrder = { id: string; customerName: string; happenedAt: string; status: "pending" | "completed" | "cancelled"; totalAmount: number; items: LocalOrderItem[] };
-export type LocalStore = { products: Product[]; orders: LocalOrder[] };
+export type MonthlySalesNote = { month: string; note: string; updatedAt: string };
+export type LocalStore = { products: Product[]; orders: LocalOrder[]; monthlyNotes: MonthlySalesNote[] };
 
-const storePath = path.join(process.cwd(), ".local-data", "store.json");
+const defaultStorePath = path.join(process.cwd(), ".local-data", "store.json");
+const storePath = process.env.VERCEL
+  ? path.join(os.tmpdir(), "store.json")
+  : defaultStorePath;
 const adminCookie = "ayam_admin_session";
-const defaultStore: LocalStore = { products: sampleProducts, orders: [] };
+const defaultStore: LocalStore = { products: sampleProducts, orders: [], monthlyNotes: [] };
 
 async function ensureStore() {
   await mkdir(path.dirname(storePath), { recursive: true });
   try { await readFile(storePath, "utf8"); }
-  catch { await writeFile(storePath, JSON.stringify(defaultStore, null, 2), { flag: "wx" }).catch(() => undefined); }
+  catch {
+    let initial = JSON.stringify(defaultStore, null, 2);
+    if (process.env.VERCEL) {
+      try { initial = await readFile(defaultStorePath, "utf8"); }
+      catch { /* fallback to defaultStore */ }
+    }
+    await writeFile(storePath, initial, { flag: "wx" }).catch(() => undefined);
+  }
 }
 
 export async function readLocalStore(): Promise<LocalStore> {
   await ensureStore();
   try {
     const data = JSON.parse(await readFile(storePath, "utf8")) as Partial<LocalStore>;
-    return { products: Array.isArray(data.products) ? data.products : defaultStore.products, orders: Array.isArray(data.orders) ? data.orders : [] };
+    const sampleById = new Map(sampleProducts.map((product) => [product.id, product]));
+    const products = Array.isArray(data.products)
+      ? data.products.map((product) => ({
+          ...product,
+          promoPrice: typeof product.promoPrice === "number" ? product.promoPrice : null,
+          isHeroFeatured: product.isHeroFeatured === true,
+          heroPromoLabel: typeof product.heroPromoLabel === "string" ? product.heroPromoLabel : "",
+          heroPromoTitle: typeof product.heroPromoTitle === "string" ? product.heroPromoTitle : "",
+          heroPromoDescription: typeof product.heroPromoDescription === "string" ? product.heroPromoDescription : "",
+          heroPromoImage: typeof product.heroPromoImage === "string" ? product.heroPromoImage : "",
+          toppings: Array.isArray(product.toppings) && (product.toppings.length > 0 || !sampleById.has(product.id))
+            ? product.toppings
+            : sampleById.get(product.id)?.toppings ?? [],
+        }))
+      : defaultStore.products;
+    const orders = Array.isArray(data.orders)
+      ? data.orders.map((order) => ({
+          ...order,
+          items: Array.isArray(order.items) ? order.items.map((item) => ({ ...item, toppings: Array.isArray(item.toppings) ? item.toppings : [] })) : [],
+        }))
+      : [];
+    return { products, orders, monthlyNotes: Array.isArray(data.monthlyNotes) ? data.monthlyNotes : [] };
   } catch { return defaultStore; }
 }
 
@@ -82,14 +115,18 @@ export async function clearLocalAdminSession() {
   jar.delete(adminCookie);
 }
 
-export async function createLocalOrder(customerName: string, requested: { productId: string; quantity: number }[]) {
+export async function createLocalOrder(customerName: string, requested: { productId: string; quantity: number; toppingIds?: string[] }[]) {
   return updateLocalStore((store) => {
-    const items: LocalOrderItem[] = requested.map(({ productId, quantity }) => {
+    const items: LocalOrderItem[] = requested.map(({ productId, quantity, toppingIds = [] }) => {
       const product = store.products.find((candidate) => candidate.id === productId && candidate.isActive);
       if (!product) throw new Error("unavailable");
-      const subtotal = product.price * quantity;
+      const selectedToppings = product.toppings.filter((topping) => toppingIds.includes(topping.id));
+      if (selectedToppings.length !== toppingIds.length) throw new Error("unavailable");
+      const basePrice = product.promoPrice ?? product.price;
+      const unitPrice = basePrice + selectedToppings.reduce((sum, topping) => sum + topping.price, 0);
+      const subtotal = unitPrice * quantity;
       if (!Number.isSafeInteger(subtotal)) throw new Error("total");
-      return { id: randomUUID(), productId, productName: product.name, quantity, unitPrice: product.price, subtotal };
+      return { id: randomUUID(), productId, productName: product.name, quantity, unitPrice, subtotal, toppings: selectedToppings };
     });
     const totalAmount = items.reduce((sum, item) => sum + item.subtotal, 0);
     if (!Number.isSafeInteger(totalAmount) || totalAmount > 2147483647) throw new Error("total");
@@ -104,9 +141,22 @@ export async function saveLocalProduct(product: Omit<Product, "id">, id?: string
     const existing = id ? store.products.find((item) => item.id === id) : undefined;
     if (id && !existing) throw new Error("missing");
     const saved = { ...product, id: existing?.id ?? randomUUID() };
+    if (saved.isHeroFeatured) {
+      for (const item of store.products) item.isHeroFeatured = false;
+    }
     if (existing) Object.assign(existing, saved);
     else store.products.unshift(saved);
     return saved.id;
+  });
+}
+
+export async function saveLocalMonthlyNote(month: string, note: string) {
+  return updateLocalStore((store) => {
+    const existing = store.monthlyNotes.find((item) => item.month === month);
+    const saved = { month, note, updatedAt: new Date().toISOString() };
+    if (existing) Object.assign(existing, saved);
+    else store.monthlyNotes.unshift(saved);
+    return saved;
   });
 }
 
@@ -115,6 +165,7 @@ export async function setLocalProductAvailability(id: string, active: boolean) {
     const product = store.products.find((item) => item.id === id);
     if (!product) return false;
     product.isActive = active;
+    if (!active) product.isHeroFeatured = false;
     return true;
   });
 }
