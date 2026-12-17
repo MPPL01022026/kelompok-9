@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { ArrowLeft, LockKeyhole } from "lucide-react";
+import { isProductionDeployment } from "@/lib/supabase/server";
 import { signIn } from "./actions";
 
 export default async function AdminLoginPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
@@ -12,7 +13,7 @@ export default async function AdminLoginPage({ searchParams }: { searchParams: P
     </section>
     <section className="admin-card">
     <h1>Masuk ke dashboard</h1><p>Gunakan akun admin toko.</p>
-    {error === "setup" && <div className="notice">Tetapkan LOCAL_ADMIN_PASSWORD di app/.env.local untuk mode lokal, atau isi kredensial Supabase untuk mode hosted.</div>}
+    {error === "setup" && <div className="notice">{isProductionDeployment() ? "Koneksi Supabase belum siap. Hubungi pengelola aplikasi." : "Tetapkan LOCAL_ADMIN_PASSWORD di app/.env.local untuk mode lokal, atau isi kredensial Supabase untuk mode hosted."}</div>}
     {error === "credentials" && <div className="notice">Email atau kata sandi belum cocok. Periksa kembali lalu coba lagi.</div>}
     {error === "unauthorized" && <div className="notice">Akun ini belum memiliki akses admin. Hubungi pemilik project untuk mengaktifkannya.</div>}
     <form action={signIn}><label className="field-label" htmlFor="email">Email admin</label><input className="field" id="email" name="email" type="email" autoComplete="username" required placeholder="nama@contoh.id"/><label className="field-label" htmlFor="password">Kata sandi</label><input className="field" id="password" name="password" type="password" autoComplete="current-password" required placeholder="Masukkan kata sandi"/><button className="button-primary form-button" type="submit"><LockKeyhole size={15}/> Masuk ke dashboard</button></form>
